@@ -47,57 +47,56 @@ re-derives and which it does not.
 
 ## Recent updates (December 2026)
 
-Three follow-up controls on the 10B-A1B models have been added to the paper:
+Three follow-up controls on the 10B-A1B models have been added to the paper,
+using the same SFT setup to isolate architecture and serving effects:
 
-### Final-layer tying vs. cross-depth sharing, and SFT depth expansion
+### Final-layer tying vs. sharing across depths
 
-At `K > 1`, ECHO both ties prediction to the backbone's final layer `T^L` and
-shares one predictor across MTP depths. To separate the two effects, we
-warm-start from the pretrained depth-1 checkpoints (`ECHO-1` and `MTP-1`) and
-enable identical three-depth DDS (`pi = (0.6, 0.3, 0.1)`, `E[D] = 1.5`) only
-during the 5,000-step SFT run:
+At K>1, ECHO both ties prediction to the backbone's final layer and shares one
+predictor across MTP depths. Warm-starting from the pretrained depth-1
+checkpoints (ECHO-1 and MTP-1) and enabling identical three-depth DDS
+(`pi = (0.6, 0.3, 0.1)`, `E[D] = 1.5`) only during the 5,000-step SFT run
+separates the two effects:
 
-| model (5,000-step SFT expansion from depth 1) | 10 deterministic tasks | 14-task average | greedy K=7 accepted length |
+| model | 10 deterministic tasks | 14-task average | greedy K=7 accepted length |
 |---|---|---|---|
-| `MTP-1 -> Shared-Aux 1.5(3)` (one untied block) | 45.18 | 35.34 | 4.63 |
-| **`ECHO-1 -> 1.5(3)`** (backbone final layer `T^L`) | **48.45 (+3.27)** | **38.07 (+2.73)** | **4.55** |
+| MTP-1 → Shared-Aux 1.5(3) (untied block) | 45.18 | 35.34 | 4.63 |
+| **ECHO-1 → 1.5(3)** (shared final layer) | **48.45 (+3.27)** | **38.07 (+2.73)** | 4.55 |
 
-Sharing one layer across depths accounts for depth extrapolation (both reach
-~4.6 tokens/round at `K = 7`; conditional acceptance `75.0%` / `51.5%` vs.
-`78.7%` / `52.9%` at positions 4 and 7 over 20 matched prompts), whereas tying
-that shared layer to `T^L` drives the downstream gain (`+3.27` on the ten
-deterministic rule-/execution-graded tasks, `+2.73` overall). Expanding depth-1
-`ECHO-1` during SFT alone also matches `K = 3`-pretrained `ECHO-1.5(3)-Instruct`
-(`38.07` vs. `37.88`, `+1.80` over `MTP-Instruct` at `36.27`).
+Sharing one layer across depths accounts for depth extrapolation (conditional
+acceptance 75.0% / 51.5% vs. 78.7% / 52.9% at positions 4 and 7 over 20
+matched prompts), while tying it to the backbone's final layer drives the
+benchmark gains. Expanding depth-1 ECHO-1 during SFT alone matches
+K=3-pretrained ECHO-1.5(3)-Instruct (38.07 vs. 37.88; +1.80 over MTP-Instruct).
+On the four judge-graded tasks the shared-auxiliary control uses a different LLM
+judge under the same rubric; the ten-task deterministic lead (+3.27) has no
+judge dependence.
 
 ### Why deeper sampling pays off after SFT
 
-Full-vocabulary predictive entropy (`T = 1`, eight benchmarks) explains why
-`ECHO-2(7)` trails `ECHO-1.5(3)` before SFT (`35.57` vs. `36.34`) but overtakes
-it after SFT (`38.37` vs. `37.88`, `+2.10` over `MTP-Instruct`): SFT halves
-training cross-entropy (`1.68 -> 0.78` nats) and reduces mean benchmark entropy
-by `28–37%`. `ECHO-2(7)` drops the most (`0.693 -> 0.439`, `-37%`) and ends
-lowest among ECHO models at every horizon `d in {0, 1, 3, 7}` (`0.449 / 0.522 /
-0.737 / 1.082`). In the `ECHO-1 -> 1.5(3)` SFT expansion above, far-horizon
-entropy (`H_3 / H_7`) falls from `3.90 / 7.04` to `0.79 / 1.46` within 5,000
-steps.
+Full-vocabulary predictive entropy (T=1, eight benchmarks) explains why
+ECHO-2(7) trails ECHO-1.5(3) before SFT but overtakes it afterward (+2.10 over
+MTP-Instruct): SFT halves training cross-entropy (1.68 → 0.78 nats) and cuts
+mean benchmark entropy by 28–37%. ECHO-2(7) drops the most (0.693 → 0.439,
+−37%) and ends lowest among ECHO models at every horizon d ∈ {0, 1, 3, 7}
+(0.449 / 0.522 / 0.737 / 1.082). In the ECHO-1 → 1.5(3) SFT expansion above,
+far-horizon entropy (H3 / H7) falls from 3.90 / 7.04 to 0.79 / 1.46 within
+5,000 steps.
 
-### Depth extrapolation with a truncated draft head (10B-A1B)
+### Truncated draft head for K=7 serving
 
-Under `T = 1` rejection sampling across all ten serving tasks (SGLang, 8xH800,
-concurrency 1), extrapolating `ECHO-1.5(3)-Instruct` (`K_train = 3`) from
-`K = 3` to `K = 7` raises accepted length on every task (`2.99 -> 3.87`,
-`+29.4%` overall; predictable tasks `3.23 -> 4.34`, open-ended `2.75 -> 3.40`).
-Truncating only the draft head while keeping the full 201k target vocabulary
-removes most of the `K = 7` draft-projection overhead:
+Under T=1 rejection sampling across all ten serving tasks (SGLang, 8×H800,
+concurrency 1), extrapolating ECHO-1.5(3)-Instruct (trained at K=3) to K=7
+raises accepted length on every task (2.99 → 3.87, +29.4% overall; predictable
+3.23 → 4.34, open-ended 2.75 → 3.40). Truncating only the draft head while
+keeping the full 201k target vocabulary trims the K=7 projection cost:
 
-- **65k-row draft head**: raises `K = 7` decode speed over the full 201k head by
-  `+3.7–4.0%` (`645.8 -> 670.7 tok/s`, step time `6.01 -> 5.70 ms`) while
-  retaining `98.5%` of full-head accepted length (`3.813` vs. `3.871`).
-- **32k-row draft head**: cuts `K = 7` step time (`5.99 -> 5.52 ms`), lifting
-  `K = 7` decode speedup to **`2.11x`** on predictable tasks (vs. `1.96x` at
-  `K = 3`) and `+2.95%` over the full head across all ten tasks (`1.82x` vs.
-  `1.76x`, 95% CI `[+1.31%, +4.58%]`).
+- **65k-row draft head**: +3.7–4.0% faster at K=7 over the full 201k head
+  (645.8 → 670.7 tok/s across two matched runs) while keeping 98.5% of
+  full-head accepted length (3.813 vs. 3.871).
+- **32k-row draft head**: reaches **2.11×** decode speedup on predictable tasks
+  (vs. 1.96× at K=3) and +2.95% over the full head across all ten tasks
+  (1.82× vs. 1.76×, 95% CI [+1.31%, +4.58%]).
 
 ## Checkpoints
 
@@ -114,7 +113,7 @@ per model:
 | ECHO-1.5(3)-Instruct | [`ckpt-echo-1.5-instruct`](https://github.com/ernie-research/ECHO/releases/tag/ckpt-echo-1.5-instruct) | SFT, step 5000 | 3 | 23.7 GB | [![downloads](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ernie-research/ECHO/badges/ckpt-echo-1.5-instruct.json)](https://github.com/ernie-research/ECHO/releases/tag/ckpt-echo-1.5-instruct) |
 | ECHO-2(7)-Instruct | [`ckpt-echo-2-7-instruct`](https://github.com/ernie-research/ECHO/releases/tag/ckpt-echo-2-7-instruct) | SFT, step 4800 | 7 | 27.1 GB | [![downloads](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ernie-research/ECHO/badges/ckpt-echo-2-7-instruct.json)](https://github.com/ernie-research/ECHO/releases/tag/ckpt-echo-2-7-instruct) |
 
-Each is the checkpoint behind its column in the tables above (MTP-1-Instruct is
+Each is the checkpoint behind its column in [The headline numbers](#the-headline-numbers) above (MTP-1-Instruct is
 the MTP-Instruct column). A release is one model directory: `config.json`, the
 safetensors index and shards byte for byte as evaluated (bf16, except each MoE
 router's weight, per-expert scaling factor and bias, which are fp32), and the
